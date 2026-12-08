@@ -21,6 +21,52 @@ def require(cond: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
+def ensure_f05_stakes(conn) -> int:
+    """按曲线配方为所有双空节拍补立断点空桩与互斥牌（幂等，兼容旧库）。
+
+    新库在 ``_insert_curves`` 里已随种子立好；这里供 bootstrap 对
+    「旧版本种子建过的库」兜底，保证 smokedry-05 夹具在任何启动路径下都能复现。
+    """
+    recipes = load_json("curve_recipes.json")
+    added = 0
+    for recipe in recipes:
+        cursor = recipe["start"]
+        step = int(recipe["step_minutes"])
+        for beat_no, (density, humidity) in enumerate(
+            zip(recipe["density"], recipe["humidity"]), start=1
+        ):
+            if density is None and humidity is None:
+                exists = conn.execute(
+                    "SELECT 1 FROM curve_gap_stakes WHERE run_code = ? AND beat_no = ?",
+                    (recipe["run_code"], beat_no),
+                ).fetchone()
+                if exists is None:
+                    conn.execute(
+                        """
+                        INSERT INTO curve_gap_stakes (
+                          run_code, beat_no, sampled_at, cadence_minutes,
+                          density_value, humidity_value, state, route, created_at
+                        ) VALUES (?, ?, ?, ?, NULL, NULL, 'open', NULL, ?)
+                        """,
+                        (recipe["run_code"], beat_no, cursor, step, cursor),
+                    )
+                    token_code = (
+                        f"GAP-LOCK-{recipe['run_code'].replace('-', '')}-B{beat_no:02d}"
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO gap_fill_tokens (
+                          run_code, beat_no, token_code, state, holder_route,
+                          holder_request, outcome, acquired_at, released_at
+                        ) VALUES (?, ?, ?, 'free', NULL, NULL, NULL, NULL, NULL)
+                        """,
+                        (recipe["run_code"], beat_no, token_code),
+                    )
+                    added += 1
+            cursor = add_minutes(cursor, step)
+    return added
+
+
 def seed_all(conn) -> None:
     users = load_json("users.json")
     rooms = load_json("rooms.json")
@@ -206,9 +252,12 @@ def _insert_curves(conn, recipes, run_by_code) -> dict:
         starts[recipe["run_code"]] = recipe["start"]
         cursor = recipe["start"]
         step = int(recipe["step_minutes"])
-        for density, humidity in zip(densities, humidities):
+        gap_beats = []
+        for beat_no, (density, humidity) in enumerate(zip(densities, humidities), start=1):
             if density is None or humidity is None:
                 require(density is None and humidity is None, f"曲线断点必须两边一起空：{recipe['run_code']}")
+                # 第九拍这类双空节拍：曲线册不插点，但要立断点空桩并挂互斥牌
+                gap_beats.append((beat_no, cursor))
                 cursor = add_minutes(cursor, step)
                 continue
             conn.execute(
@@ -220,6 +269,26 @@ def _insert_curves(conn, recipes, run_by_code) -> dict:
                 (recipe["run_code"], cursor, float(density), float(humidity), PROBE_MAIN),
             )
             cursor = add_minutes(cursor, step)
+        for beat_no, gap_at in gap_beats:
+            conn.execute(
+                """
+                INSERT INTO curve_gap_stakes (
+                  run_code, beat_no, sampled_at, cadence_minutes,
+                  density_value, humidity_value, state, route, created_at
+                ) VALUES (?, ?, ?, ?, NULL, NULL, 'open', NULL, ?)
+                """,
+                (recipe["run_code"], beat_no, gap_at, step, gap_at),
+            )
+            token_code = f"GAP-LOCK-{recipe['run_code'].replace('-', '')}-B{beat_no:02d}"
+            conn.execute(
+                """
+                INSERT INTO gap_fill_tokens (
+                  run_code, beat_no, token_code, state, holder_route,
+                  holder_request, outcome, acquired_at, released_at
+                ) VALUES (?, ?, ?, 'free', NULL, NULL, NULL, NULL, NULL)
+                """,
+                (recipe["run_code"], beat_no, token_code),
+            )
     require(set(starts) == set(run_by_code), "有房次没有曲线配方")
     return starts
 

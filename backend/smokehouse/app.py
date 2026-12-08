@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.smokehouse.db import connect, init_schema
 from backend.smokehouse.routes_cuts import router as cut_router
 from backend.smokehouse.routes_read import router as read_router
-from backend.smokehouse.seed import seed_all
+from backend.smokehouse.seed import ensure_f05_stakes, seed_all
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 
@@ -21,6 +21,8 @@ def bootstrap() -> None:
         count = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
         if int(count) == 0:
             seed_all(conn)
+        # 兜底复现 smokedry-05 夹具：旧库缺第九拍空桩/互斥牌时幂等补立
+        ensure_f05_stakes(conn)
         conn.commit()
     except Exception:
         conn.rollback()

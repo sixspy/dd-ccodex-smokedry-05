@@ -124,9 +124,84 @@ CREATE TABLE IF NOT EXISTS shadow_isolates (
   created_at TEXT NOT NULL
 );
 
+-- smokedry-05 断点空桩：种子把 R-2401 第九拍这类双空节拍立成空桩，
+-- 空桩本身不装烟密度/湿度值，state 记录空档处置状态。
+CREATE TABLE IF NOT EXISTS curve_gap_stakes (
+  id INTEGER PRIMARY KEY,
+  run_code TEXT NOT NULL REFERENCES kiln_runs(run_code),
+  beat_no INTEGER NOT NULL,
+  sampled_at TEXT NOT NULL,
+  cadence_minutes INTEGER NOT NULL,
+  density_value REAL,
+  humidity_value REAL,
+  state TEXT NOT NULL DEFAULT 'open',
+  route TEXT,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT,
+  UNIQUE (run_code, beat_no)
+);
+
+-- smokedry-05 影子匣：乙路径的补点草案。升正前绝不进 curve_points 正式曲线册。
+CREATE TABLE IF NOT EXISTS curve_gap_drafts (
+  id INTEGER PRIMARY KEY,
+  draft_code TEXT NOT NULL UNIQUE,
+  run_code TEXT NOT NULL REFERENCES kiln_runs(run_code),
+  beat_no INTEGER NOT NULL,
+  sampled_at TEXT NOT NULL,
+  density REAL,
+  humidity REAL,
+  source TEXT NOT NULL DEFAULT '补测',
+  probe_id TEXT NOT NULL DEFAULT '主探',
+  status TEXT NOT NULL DEFAULT 'draft',
+  created_at TEXT NOT NULL,
+  measured_at TEXT,
+  promoted_at TEXT,
+  official_point_id INTEGER,
+  request_id TEXT,
+  UNIQUE (run_code, beat_no)
+);
+
+-- smokedry-05 互斥牌：同一断点一块牌，串行化甲/乙两路对同一空档的处置。
+CREATE TABLE IF NOT EXISTS gap_fill_tokens (
+  id INTEGER PRIMARY KEY,
+  run_code TEXT NOT NULL REFERENCES kiln_runs(run_code),
+  beat_no INTEGER NOT NULL,
+  token_code TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL DEFAULT 'free',
+  holder_route TEXT,
+  holder_request TEXT,
+  outcome TEXT,
+  acquired_at TEXT,
+  released_at TEXT,
+  UNIQUE (run_code, beat_no)
+);
+
+-- smokedry-05 甲路径尝试审计：均值填洞整笔撤销后不应留下行；
+-- 表存在是为了让「同事务整笔」可被测试与对账核对。
+CREATE TABLE IF NOT EXISTS gap_fill_attempts (
+  id INTEGER PRIMARY KEY,
+  run_code TEXT NOT NULL REFERENCES kiln_runs(run_code),
+  beat_no INTEGER NOT NULL,
+  route TEXT NOT NULL,
+  sampled_at TEXT NOT NULL,
+  density REAL,
+  humidity REAL,
+  decision TEXT NOT NULL,
+  operator TEXT,
+  request_id TEXT,
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_curve_run_time ON curve_points (run_code, sampled_at);
 CREATE INDEX IF NOT EXISTS idx_hang_run ON rod_hangs (run_code);
 CREATE INDEX IF NOT EXISTS idx_flavor_run ON flavor_draws (run_code);
+CREATE INDEX IF NOT EXISTS idx_gap_stake_run ON curve_gap_stakes (run_code, state);
+CREATE INDEX IF NOT EXISTS idx_gap_draft_run ON curve_gap_drafts (run_code, status);
+-- 曲线册兜底：同一房次同一时刻的主探正式点只允许一个，
+-- 并发双填即使绕过应用层互斥也会被数据库拦下。
+CREATE UNIQUE INDEX IF NOT EXISTS ux_curve_official_main_at
+  ON curve_points (run_code, sampled_at)
+  WHERE official = 1 AND probe_id = '主探';
 """
 
 
@@ -143,6 +218,8 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # 并发双请求抢同一块互斥牌时，让写锁等待而不是立刻 database is locked
+    conn.execute("PRAGMA busy_timeout = 8000")
     return conn
 
 

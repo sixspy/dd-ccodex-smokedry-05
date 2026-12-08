@@ -5,6 +5,8 @@ import { LoginPanel } from "./login_view.js";
 import { CurveDesk } from "./curve_desk.js";
 import { RodHeat } from "./rod_heat.js";
 import { FlavorBoard } from "./flavor_board.js";
+import { GapSidebar } from "./gap_sidebar.js";
+import { DensityMainDesk } from "./density_main.js";
 
 const { createApp } = window.Vue;
 
@@ -15,7 +17,7 @@ if (!window.Vue) {
   document.getElementById("app").textContent = "页面没能载入界面库";
 } else {
   createApp({
-    components: { LoginPanel, CurveDesk, RodHeat, FlavorBoard },
+    components: { LoginPanel, CurveDesk, RodHeat, FlavorBoard, GapSidebar, DensityMainDesk },
     data() {
       return {
         token: sessionStorage.getItem(TOKEN_KEY) || "",
@@ -41,6 +43,7 @@ if (!window.Vue) {
           { id: "curve", label: "房次曲线台" },
           { id: "rods", label: "挂杆热力" },
           { id: "flavor", label: "风味抽检" },
+          { id: "density_main", label: "烟密度主线" },
         ];
       },
     },
@@ -135,6 +138,20 @@ if (!window.Vue) {
         this.rodNo = rodNo;
         this.view = "rods";
       },
+      goPage(pageId) {
+        // 断点侧栏五页导航里的「登录」回到登录页（离开当前会话）
+        if (pageId === "login") {
+          this.leave();
+          return;
+        }
+        this.view = pageId;
+      },
+      async onGapChanged() {
+        // 侧栏完成草案/升正后，刷新房次曲线台与房次册数据
+        if (this.runCode) {
+          await this.loadRun(this.runCode);
+        }
+      },
       async onCut(cut, extra) {
         const meta = this.cutList.find((item) => item.cut === cut);
         if (!meta) {
@@ -205,28 +222,46 @@ if (!window.Vue) {
           </div>
           <p v-if="error" class="banner">{{ error }}</p>
           <p v-if="pendingText" class="pending-line">{{ pendingText }}</p>
-          <curve-desk
-            v-if="view === 'curve'"
-            :detail="detail"
-            :curves="curves"
-            :rods="rods"
-            @pick="pickRod"
-            @cut="onCut"
-          />
-          <rod-heat
-            v-else-if="view === 'rods'"
-            :rods="rods"
-            :rod-no="rodNo"
-            :shadow="shadow"
-            @pick="pickRod"
-            @cut="onCut"
-          />
-          <flavor-board
-            v-else
-            :flavor="flavor"
-            :detail="detail"
-            @cut="onCut"
-          />
+          <div class="work-layout">
+            <main class="work-main">
+              <curve-desk
+                v-if="view === 'curve'"
+                :detail="detail"
+                :curves="curves"
+                :rods="rods"
+                @pick="pickRod"
+                @cut="onCut"
+              />
+              <rod-heat
+                v-else-if="view === 'rods'"
+                :rods="rods"
+                :rod-no="rodNo"
+                :shadow="shadow"
+                @pick="pickRod"
+                @cut="onCut"
+              />
+              <flavor-board
+                v-else-if="view === 'flavor'"
+                :flavor="flavor"
+                :detail="detail"
+                @cut="onCut"
+              />
+              <density-main-desk
+                v-else-if="view === 'density_main'"
+                :detail="detail"
+                :curves="curves"
+              />
+              <section v-else class="wait">请从断点侧栏选择要查看的页面</section>
+            </main>
+            <gap-sidebar
+              class="work-aside"
+              :run-code="runCode"
+              :token="token"
+              :view="view"
+              @nav="goPage"
+              @changed="onGapChanged"
+            />
+          </div>
         </template>
       </div>
     `,

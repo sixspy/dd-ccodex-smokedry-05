@@ -9,7 +9,15 @@ from backend.smokehouse.choices.mis_hang import choose_mis_hang
 from backend.smokehouse.contention.chill_hold import open_second_smoke
 from backend.smokehouse.contention.dual_hang import claim_dual_hang
 from backend.smokehouse.contention.trial_sale import mark_trial_sale
-from backend.smokehouse.curveshift.gap_fill import fill_shift_mean
+from backend.smokehouse.curveshift.gap_fill import (
+    GapConflict,
+    attempt_jia_mean,
+    create_yi_draft,
+    fill_shift_mean,
+    gap_board,
+    promote_yi_draft,
+    record_remeasure,
+)
 from backend.smokehouse.db import session
 from backend.smokehouse.flavorhold.prefill_outbound import prefill_outbound
 from backend.smokehouse.gates.door_latch import commit_official_point
@@ -34,6 +42,35 @@ class OfficialPointIn(BaseModel):
 
 class RunIn(BaseModel):
     run_code: str
+
+
+class GapJiaIn(BaseModel):
+    run_code: str
+    beat_no: int | None = None
+    request_id: str | None = None
+
+
+class GapYiDraftIn(BaseModel):
+    run_code: str
+    beat_no: int | None = None
+    density: float | None = None
+    humidity: float | None = None
+    measured_at: str | None = None
+    request_id: str | None = None
+
+
+class GapYiMeasureIn(BaseModel):
+    draft_code: str
+    density: float
+    humidity: float
+    measured_at: str | None = None
+
+
+class GapYiPromoteIn(BaseModel):
+    draft_code: str | None = None
+    run_code: str | None = None
+    beat_no: int | None = None
+    request_id: str | None = None
 
 
 class RodIn(BaseModel):
@@ -85,6 +122,16 @@ def _finish(fn, *args, **kwargs):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+def _gap_finish(fn, *args, **kwargs):
+    try:
+        with session() as conn:
+            return fn(conn, *args, **kwargs)
+    except Missing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except GapConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": "gap_fill_conflict", "message": str(exc)}) from exc
+
+
 @router.post("/gates/door-latch/official-point")
 def official_point(body: OfficialPointIn, user: dict = Depends(user_dep)):
     return _finish(
@@ -115,6 +162,60 @@ def flavor_stamp(body: StampIn, user: dict = Depends(user_dep)):
 @router.post("/curveshift/gap-fill/shift-mean")
 def gap_mean(body: RunIn, user: dict = Depends(user_dep)):
     return _finish(fill_shift_mean, body.run_code, operator=user["display_name"])
+
+
+@router.get("/curveshift/gap-fill/state")
+def gap_state(run_code: str, _user: dict = Depends(user_dep)):
+    return _gap_finish(gap_board, run_code)
+
+
+@router.post("/curveshift/gap-fill/jia-mean-attempt")
+def gap_jia_attempt(body: GapJiaIn, user: dict = Depends(user_dep)):
+    return _gap_finish(
+        attempt_jia_mean,
+        body.run_code,
+        body.beat_no,
+        request_id=body.request_id,
+        operator=user["display_name"],
+    )
+
+
+@router.post("/curveshift/gap-fill/yi-draft")
+def gap_yi_draft(body: GapYiDraftIn, user: dict = Depends(user_dep)):
+    return _gap_finish(
+        create_yi_draft,
+        body.run_code,
+        body.beat_no,
+        body.density,
+        body.humidity,
+        body.measured_at,
+        operator=user["display_name"],
+        request_id=body.request_id,
+    )
+
+
+@router.post("/curveshift/gap-fill/yi-measure")
+def gap_yi_measure(body: GapYiMeasureIn, user: dict = Depends(user_dep)):
+    return _gap_finish(
+        record_remeasure,
+        body.draft_code,
+        body.density,
+        body.humidity,
+        body.measured_at,
+        operator=user["display_name"],
+    )
+
+
+@router.post("/curveshift/gap-fill/yi-promote")
+def gap_yi_promote(body: GapYiPromoteIn, user: dict = Depends(user_dep)):
+    return _gap_finish(
+        promote_yi_draft,
+        body.draft_code,
+        body.run_code,
+        body.beat_no,
+        request_id=body.request_id,
+        operator=user["display_name"],
+    )
 
 
 @router.post("/contention/dual-hang")
